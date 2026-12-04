@@ -12,19 +12,19 @@ import "./LeanSphincsSimpleAccount.sol";
  *         has no way to set an ECDSA key again (an upgrade could add one).
  *
  *  Which key signed a UserOperation is told by the signature length: exactly 65 bytes
- *  (r || s || v, as SimpleAccount takes it) is ECDSA, anything else goes to the leanSphincs
- *  verifier. A leanSphincs signature is thousands of bytes, so the two never overlap.
+ *  (r || s || v, as SimpleAccount takes it) is ECDSA, anything else goes to the leanSPHINCS
+ *  check. A leanSPHINCS signature is 7,740 bytes, so the two never overlap.
  *
  *  As in SimpleAccount, the ECDSA key can also act directly, as an EOA: it may call
  *  execute/executeBatch and the owner-only functions without going through the EntryPoint.
  *  That stops the moment the key is disabled.
  *
  *  Security note: "either key gives complete access" includes the ECDSA key replacing the
- *  leanSphincs key and upgrading the account. So until the ECDSA key is disabled, the account
+ *  leanSPHINCS key and upgrading the account. So until the ECDSA key is disabled, the account
  *  is only as strong as ECDSA (not post-quantum). Disabling it is what makes the account
  *  post-quantum.
  *
- *  Storage: slot 0 is the leanSphincs key (as in LeanSphincsSimpleAccount), slot 1 the ECDSA
+ *  Storage: slot 0 is the leanSPHINCS key (as in LeanSphincsSimpleAccount), slot 1 the ECDSA
  *  key, so a LeanSphincsSimpleAccount proxy can be upgraded to this implementation.
  */
 contract LeanSphincsDualKeyAccount is LeanSphincsSimpleAccount {
@@ -38,16 +38,16 @@ contract LeanSphincsDualKeyAccount is LeanSphincsSimpleAccount {
 
     uint256 private constant ECDSA_SIG_LENGTH = 65;
 
-    constructor(IEntryPoint anEntryPoint, address aVerifier) LeanSphincsSimpleAccount(anEntryPoint, aVerifier) {}
+    constructor(IEntryPoint anEntryPoint, address aProofVerifier)
+        LeanSphincsSimpleAccount(anEntryPoint, aProofVerifier) {}
 
     /**
-     * @param pkSeed leanSphincs public seed (high-aligned word)
-     * @param pkRoot leanSphincs root (high-aligned word)
+     * @param publicKey the leanSPHINCS public key, `PK.seed || PK.root`
      * @param anEcdsaOwner the optional ECDSA owner; address(0) for none
      */
-    function initializeDualKey(bytes32 pkSeed, bytes32 pkRoot, address anEcdsaOwner) public virtual initializer {
-        _setOwnerKey(pkSeed, pkRoot);
-        emit LeanSphincsAccountInitialized(entryPoint(), pkSeed, pkRoot);
+    function initializeDualKey(bytes32 publicKey, address anEcdsaOwner) public virtual initializer {
+        _setOwnerKey(publicKey);
+        emit LeanSphincsAccountInitialized(entryPoint(), publicKey);
         if (anEcdsaOwner != address(0)) {
             ecdsaOwner = anEcdsaOwner;
             emit EcdsaOwnerSet(anEcdsaOwner);

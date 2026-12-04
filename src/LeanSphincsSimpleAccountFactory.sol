@@ -12,7 +12,6 @@ import "./LeanSphincsSimpleAccount.sol";
  * an ERC1967 proxy per account over one implementation, CREATE2 on a caller-chosen salt, callable
  * only through the EntryPoint's SenderCreator (i.e. from a UserOperation's initCode), and
  * returning the existing account when it is already deployed so getSenderAddress keeps working.
- * All accounts share one stateless leanSphincs verifier, fixed in the implementation.
  */
 contract LeanSphincsSimpleAccountFactory {
     LeanSphincsSimpleAccount public immutable accountImplementation;
@@ -20,8 +19,8 @@ contract LeanSphincsSimpleAccountFactory {
 
     error NotSenderCreator(address msgSender, address entity, address senderCreator);
 
-    constructor(IEntryPoint _entryPoint, address _verifier) {
-        accountImplementation = new LeanSphincsSimpleAccount(_entryPoint, _verifier);
+    constructor(IEntryPoint _entryPoint, address proofVerifier) {
+        accountImplementation = new LeanSphincsSimpleAccount(_entryPoint, proofVerifier);
         senderCreator = _entryPoint.senderCreator();
     }
 
@@ -29,32 +28,32 @@ contract LeanSphincsSimpleAccountFactory {
      * create an account, and return its address.
      * returns the address even if the account is already deployed.
      */
-    function createAccount(bytes32 pkSeed, bytes32 pkRoot, uint256 salt) public returns (LeanSphincsSimpleAccount ret) {
+    function createAccount(bytes32 publicKey, uint256 salt) public returns (LeanSphincsSimpleAccount ret) {
         require(msg.sender == address(senderCreator),
             NotSenderCreator(msg.sender, address(this), address(senderCreator))
         );
-        address addr = getAddress(pkSeed, pkRoot, salt);
+        address addr = getAddress(publicKey, salt);
         if (addr.code.length > 0) {
             return LeanSphincsSimpleAccount(payable(addr));
         }
         ret = LeanSphincsSimpleAccount(payable(new ERC1967Proxy{salt: bytes32(salt)}(
             address(accountImplementation),
-            abi.encodeCall(LeanSphincsSimpleAccount.initialize, (pkSeed, pkRoot))
+            abi.encodeCall(LeanSphincsSimpleAccount.initialize, (publicKey))
         )));
     }
 
     /**
      * the counterfactual address of this account as createAccount() would return it.
-     * reverts for a key the account would refuse, so it never predicts an address that
-     * can't be deployed.
+     * reverts for the zero key, which the account refuses, so it never predicts an address
+     * that can't be deployed.
      */
-    function getAddress(bytes32 pkSeed, bytes32 pkRoot, uint256 salt) public view returns (address) {
-        accountImplementation.requireCanonicalKey(pkSeed, pkRoot);
+    function getAddress(bytes32 publicKey, uint256 salt) public view returns (address) {
+        require(publicKey != 0, LeanSphincsSimpleAccount.ZeroPublicKey());
         return Create2.computeAddress(bytes32(salt), keccak256(abi.encodePacked(
             type(ERC1967Proxy).creationCode,
             abi.encode(
                 address(accountImplementation),
-                abi.encodeCall(LeanSphincsSimpleAccount.initialize, (pkSeed, pkRoot))
+                abi.encodeCall(LeanSphincsSimpleAccount.initialize, (publicKey))
             )
         )));
     }

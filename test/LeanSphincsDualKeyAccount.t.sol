@@ -22,7 +22,7 @@ contract LeanSphincsDualKeyAccountTest is AccountTestBase {
     // ------------------------------------------------------------------ helpers
 
     function _initCode(address eo, uint256 salt) internal view returns (bytes memory) {
-        return abi.encodePacked(address(factory), abi.encodeCall(factory.createAccount, (pkSeed, pkRoot, eo, salt)));
+        return abi.encodePacked(address(factory), abi.encodeCall(factory.createAccount, (publicKey, eo, salt)));
     }
 
     function _ecdsaSign(uint256 key, bytes32 h) internal pure returns (bytes memory) {
@@ -42,7 +42,7 @@ contract LeanSphincsDualKeyAccountTest is AccountTestBase {
 
     /// Deploys with the leanSphincs key signing the first UserOperation.
     function _deployed(address eo) internal returns (LeanSphincsDualKeyAccount account) {
-        address sender = factory.getAddress(pkSeed, pkRoot, eo, 0);
+        address sender = factory.getAddress(publicKey, eo, 0);
         vm.deal(sender, 10 ether);
         _run(_op(sender, _initCode(eo, 0), ""), SEED);
         account = LeanSphincsDualKeyAccount(payable(sender));
@@ -75,8 +75,8 @@ contract LeanSphincsDualKeyAccountTest is AccountTestBase {
     }
 
     function testCreateWithEcdsaKeyDeployedByEcdsaSignature() public {
-        address sender = factory.getAddress(pkSeed, pkRoot, ecdsa, 0);
-        assertTrue(sender != factory.getAddress(pkSeed, pkRoot, address(0), 0), "address commits to the ECDSA key");
+        address sender = factory.getAddress(publicKey, ecdsa, 0);
+        assertTrue(sender != factory.getAddress(publicKey, address(0), 0), "address commits to the ECDSA key");
         vm.deal(sender, 10 ether);
         // the very first UserOperation (with initCode) may already be signed by the ECDSA key
         _runEcdsa(_op(sender, _initCode(ecdsa, 0), _execute(recipient, 1 ether, "")));
@@ -133,11 +133,9 @@ contract LeanSphincsDualKeyAccountTest is AccountTestBase {
     /// Full access includes the ECDSA key replacing the leanSphincs key.
     function testEcdsaKeyCanRotateLeanSphincsKey() public {
         LeanSphincsDualKeyAccount account = _deployed(ecdsa);
-        (bytes32 s2, bytes32 r2) = _publicKey(SEED2);
-        _runEcdsa(_op(address(account), "", _execute(address(account), 0, abi.encodeCall(account.rotateOwnerKey, (s2, r2)))));
-        (bytes32 s, bytes32 r) = account.owner();
-        assertEq(s, s2);
-        assertEq(r, r2);
+        bytes32 pk2 = _publicKey(SEED2);
+        _runEcdsa(_op(address(account), "", _execute(address(account), 0, abi.encodeCall(account.rotateOwnerKey, (pk2)))));
+        assertEq(account.owner(), pk2);
         _run(_transferOp(address(account)), SEED2);
         assertEq(recipient.balance, 1 ether);
     }
@@ -153,7 +151,7 @@ contract LeanSphincsDualKeyAccountTest is AccountTestBase {
         vm.expectRevert(abi.encodeWithSelector(BaseAccount.NotFromEntryPoint.selector, ecdsa, address(account), address(entryPoint)));
         account.execute(recipient, 1 ether, "");
         vm.expectRevert(abi.encodeWithSelector(LeanSphincsSimpleAccount.NotOwner.selector, ecdsa, address(account)));
-        account.rotateOwnerKey(pkSeed, pkRoot);
+        account.rotateOwnerKey(publicKey);
         vm.expectRevert(abi.encodeWithSelector(LeanSphincsSimpleAccount.NotOwner.selector, ecdsa, address(account)));
         account.upgradeToAndCall(address(1), "");
         vm.expectRevert(abi.encodeWithSelector(LeanSphincsSimpleAccount.NotOwner.selector, ecdsa, address(account)));
@@ -212,25 +210,24 @@ contract LeanSphincsDualKeyAccountTest is AccountTestBase {
         vm.expectRevert(abi.encodeWithSelector(LeanSphincsSimpleAccount.NotOwner.selector, stranger, address(account)));
         account.disableEcdsaOwner();
         vm.expectRevert(abi.encodeWithSelector(LeanSphincsSimpleAccount.NotOwner.selector, stranger, address(account)));
-        account.rotateOwnerKey(pkSeed, pkRoot);
+        account.rotateOwnerKey(publicKey);
         vm.stopPrank();
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        account.initializeDualKey(pkSeed, pkRoot, stranger);
+        account.initializeDualKey(publicKey, stranger);
         vm.expectRevert(Initializable.InvalidInitialization.selector);
-        account.initialize(pkSeed, pkRoot);
+        account.initialize(publicKey);
     }
 
     /// A LeanSphincsSimpleAccount can be upgraded in place to the dual-key implementation
     /// (same slot 0); it keeps its leanSphincs key and has no ECDSA key.
     function testUpgradeFromSimpleAccountKeepsKey() public {
         LeanSphincsSimpleAccount simpleImpl = new LeanSphincsSimpleAccount(entryPoint, verifier);
-        ERC1967Proxy proxy = new ERC1967Proxy(address(simpleImpl), abi.encodeCall(LeanSphincsSimpleAccount.initialize, (pkSeed, pkRoot)));
+        ERC1967Proxy proxy = new ERC1967Proxy(address(simpleImpl), abi.encodeCall(LeanSphincsSimpleAccount.initialize, (publicKey)));
         LeanSphincsDualKeyAccount account = LeanSphincsDualKeyAccount(payable(address(proxy)));
         vm.deal(address(account), 10 ether);
         _run(_op(address(account), "", _execute(address(account), 0,
             abi.encodeCall(account.upgradeToAndCall, (address(factory.accountImplementation()), "")))), SEED);
-        (bytes32 s,) = account.owner();
-        assertEq(s, pkSeed);
+        assertEq(account.owner(), publicKey);
         assertEq(account.ecdsaOwner(), address(0));
         _run(_transferOp(address(account)), SEED);
         assertEq(recipient.balance, 1 ether);
