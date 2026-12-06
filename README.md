@@ -11,6 +11,7 @@ ships or when its protocol verifiers get addresses.
 |---|---|---|
 | **Bunker mode** | `SimpleBunkerModeAccount` + factory | Rotating ECDSA keys: each signature names the next key and retires its own. An emergency key exits from any plain ECDSA wallet. Works with today's hardware wallets |
 | **leanSPHINCS** | `SimpleSphincsAccount` + factory | A leanSPHINCS key for everything, plus an ECDSA recovery key for one emergency exit, burned when used. Type-byte signatures, EIP-1271 |
+| **7702 sweeper** | `Sweeper7702` | An EIP-7702 delegation target: an EOA batches calls and sweeps ETH, ERC-20s, ERC-721s and ERC-1155s to another address in one ordinary transaction. Moves an EOA into a PQ account, and powers bunker mode with rotating EOAs |
 | V1. Single key | `LeanSphincsSimpleAccount` + factory | SimpleAccount with a leanSPHINCS owner key |
 | V2. Dual key | `LeanSphincsDualKeyAccount` + factory | V1 plus an optional ECDSA key. Either key has full control, and the owner can disable the ECDSA key at any time |
 | V3. Frame-ready | `LeanSphincsFrameAccount` + factory | V1, and also a sender of EIP-8141 frame transactions. `SimpleSphincsAccount` builds on it |
@@ -205,6 +206,50 @@ The plan's SPHINCS route, built on V3 (so frame transactions work the same way).
   with the same checks as the bunker rotation frame. That is the frame-transaction form of the burn.
 - `rotateOwnerKey`, the deposit helpers and UUPS upgrades work as in V1.
 
+## 7702 sweeper: `Sweeper7702`
+
+An EOA delegates to it with EIP-7702 and sends a transaction **to its own address**. No bundler,
+relayer or smart account is needed, and the public mempool carries it like any other transaction.
+
+- `execute(calls)`, `sweep(spec)` and `executeAndSweep(calls, spec)`, each only for
+  `msg.sender == address(this)`, i.e. the EOA itself.
+- `spec` lists the recipient, whether to send the ETH balance, the ERC-20s (full balance each, via
+  SafeERC20 so USDT-style tokens work), ERC-721 ids (`transferFrom`, so a not-yet-deployed account
+  can receive them) and ERC-1155 ids (full balance each, one batch per token).
+- All or nothing: any failed call or transfer reverts the whole transaction.
+- No storage at all (a test scans the bytecode), so it cannot collide with the EOA's other
+  delegations. It keeps accepting safe NFT transfers and ETH while delegated.
+
+Two uses:
+- **Moving into a PQ account:** one type-4 transaction (authorize the delegation + `sweep`) moves
+  everything from an existing EOA to a `SimpleSphincsAccount`, a `SimpleBunkerModeAccount` or any
+  counterfactual address.
+- **Bunker mode with rotating EOAs:** each action comes from a fresh EOA, as one type-4 transaction
+  that authorizes the delegation and calls `executeAndSweep(action, everything → next fresh EOA)`.
+  The key that signed is then left holding nothing. The address changes every time.
+
+Limits the wallet has to handle:
+- **ETH dust.** Gas is prepaid and the unused part is refunded to the sender after execution, so
+  the refund stays behind. A tight gas limit keeps it small.
+- **The asset list** comes from the wallet (an indexer); the contract cannot discover holdings.
+- **Address-bound positions** (Aave debt, LP positions held by address, ENS records, allowlists)
+  cannot be swept. They need their own migration call in `calls`, where the protocol has one.
+- Signing the 7702 authorization and the transaction reveals the EOA's public key, which is fine
+  only because the EOA is emptied in the same transaction.
+
+Gas (`script/sweeper-gas.sh`, anvil receipts, the same holdings each time: 2 ERC-20s, 2 ERC-721s,
+2 ERC-1155 ids and ETH, to a recipient that already holds each asset):
+
+| | gasUsed |
+|---|---:|
+| One transaction per asset (6 transactions) | 204,228 |
+| **Sweep, one type-4 transaction** (delegate + sweep) | **137,043** |
+| Sweep, EOA already delegated | 122,303 |
+| Rotating-EOA step: delegate + one token payment + sweep all to a fresh EOA | 256,367 |
+
+The rotating step costs more mainly because the fresh EOA has never held these assets: every
+balance it receives is a new storage slot (about 20K each).
+
 ## The frame helper and how frames are tested
 
 `src/frame/FrameOps.yul` is the only code that uses EIP-8141 instructions. It is stateless, refuses
@@ -392,18 +437,19 @@ src/LeanSphincsFrameAccount.sol        variant 3   (+ Factory)
 src/SimpleBunkerModeAccount.sol        bunker mode (+ Factory)
 src/SimpleSphincsAccount.sol           leanSPHINCS account per the plan (+ Factory)
 src/EcdsaProofVerifier.sol             secp256k1 PROOF-frame contract verifier
+src/Sweeper7702.sol                    EIP-7702 batch-and-sweep delegation target
 src/frame/FrameOps.yul, FrameOps.sol   EIP-8141 instruction helper (real opcodes) and its Solidity side
 signers/leansphincs-ethlib/            Python reference signer, EthLib vectors, fixture generator
-test/                                  Forge tests (71); test/frame/ holds the 8141 emulator
-script/                                gas-report.sh, verify-frame-gas.sh, frame-tx-gas.py
+test/                                  Forge tests (78); test/frame/ holds the 8141 emulator
+script/                                gas-report.sh, verify-frame-gas.sh, frame-tx-gas.py, sweeper-gas.sh
 ```
 
 Requirements: Foundry with solc 0.8.33, plus Python 3 with `pycryptodome`.
 
 ```sh
 git submodule update --init
-forge test                           # 71 tests; signing goes through the Python signer (cached under cache/)
+forge test                           # 78 tests; signing goes through the Python signer (cached under cache/)
 python3 signers/leansphincs-ethlib/test_vectors.py
 python3 test/frame/emulate.py        # after any change to the Yul helper
-./script/gas-report.sh && ./script/verify-frame-gas.sh && python3 script/frame-tx-gas.py
+./script/gas-report.sh && ./script/verify-frame-gas.sh && python3 script/frame-tx-gas.py && ./script/sweeper-gas.sh
 ```
