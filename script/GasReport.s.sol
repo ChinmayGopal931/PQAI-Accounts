@@ -8,6 +8,9 @@ import "../src/LeanSphincsVerifier.sol";
 import "../src/LeanSphincsSimpleAccountFactory.sol";
 import "../src/LeanSphincsDualKeyAccountFactory.sol";
 import "../src/LeanSphincsFrameAccountFactory.sol";
+import "../src/EcdsaProofVerifier.sol";
+import "../src/SimpleBunkerModeAccountFactory.sol";
+import "../src/SimpleSphincsAccountFactory.sol";
 
 /// Real transactions on a local anvil node, so the numbers are receipt gasUsed (intrinsic gas and the
 /// calldata floor included). Run with script/gas-report.sh, which labels the transactions in order.
@@ -71,6 +74,51 @@ contract GasReport is Script {
         return abi.encodePacked(r, s, v);
     }
 
+    SimpleBunkerModeAccountFactory fb;
+    SimpleSphincsAccountFactory fs;
+
+    function _bunkerDigest(address account, bytes32 userOpHash, address next) internal view returns (bytes32) {
+        bytes32 domain = keccak256(abi.encode(
+            keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+            keccak256("SimpleBunkerModeAccount"), keccak256("1"), block.chainid, account));
+        return keccak256(abi.encodePacked("\x19\x01", domain, keccak256(abi.encode(
+            keccak256("BunkerUserOperation(bytes32 userOpHash,address nextSigner)"), userOpHash, next))));
+    }
+
+    /// bunker mode: deploy + transfer, then two transfers, each rotating to a fresh key
+    function _bunkerRun() internal {
+        uint256[4] memory k;
+        for (uint256 i = 0; i < 4; i++) k[i] = uint256(keccak256(abi.encode("gas report bunker key", i)));
+        address[] memory keys = new address[](2);
+        (keys[0], keys[1]) = (vm.addr(k[0]), makeAddr("gas report emergency key"));
+        address sender = fb.getAddress(keys, 0);
+        _fund(sender);
+        for (uint256 i = 0; i < 3; i++) {
+            PackedUserOperation memory op =
+                _op(sender, i == 0 ? abi.encodePacked(address(fb), abi.encodeCall(fb.createAccount, (keys, 0))) : bytes(""));
+            address next = vm.addr(k[i + 1]);
+            (uint8 v, bytes32 r, bytes32 s) = vm.sign(k[i], _bunkerDigest(sender, ep.getUserOpHash(op), next));
+            op.signature = abi.encodePacked(next, r, s, v);
+            _send(op);
+        }
+    }
+
+    /// SimpleSphincsAccount: deploy + transfer, two transfers (type 0x00), then the recovery-key exit (0x01)
+    function _sphincsRun() internal {
+        (address rk, uint256 rkKey) = makeAddrAndKey("gas report recovery key");
+        address sender = fs.getAddress(pk, rk, 0);
+        _fund(sender);
+        for (uint256 i = 0; i < 3; i++) {
+            PackedUserOperation memory op =
+                _op(sender, i == 0 ? abi.encodePacked(address(fs), abi.encodeCall(fs.createAccount, (pk, rk, 0))) : bytes(""));
+            op.signature = bytes.concat(hex"00", _sign(ep.getUserOpHash(op)));
+            _send(op);
+        }
+        PackedUserOperation memory exitOp = _op(sender, "");
+        exitOp.signature = bytes.concat(hex"01", _ecdsaSig(rkKey, ep.getUserOpHash(exitOp)));
+        _send(exitOp);
+    }
+
     function run() external {
         bundlerKey = vm.envUint("BUNDLER_KEY");
         bundler = payable(vm.addr(bundlerKey));
@@ -83,11 +131,14 @@ contract GasReport is Script {
         LeanSphincsSimpleAccountFactory f1 = new LeanSphincsSimpleAccountFactory(ep, address(proofVerifier));
         LeanSphincsDualKeyAccountFactory f2 = new LeanSphincsDualKeyAccountFactory(ep, address(proofVerifier));
         bytes memory helperCode = vm.parseJsonBytes(
-            vm.readFile("out/LeanSphincsFrameVerify.yul/LeanSphincsFrameVerify.json"), ".bytecode.object");
+            vm.readFile("out/FrameOps.yul/FrameOps.json"), ".bytecode.object");
         address helper;
         assembly { helper := create(0, add(helperCode, 0x20), mload(helperCode)) }
         LeanSphincsFrameAccountFactory f3 = new LeanSphincsFrameAccountFactory(ep, helper, address(proofVerifier));
         SimpleAccountFactory fe = new SimpleAccountFactory(ep);
+        address ecdsaVerifier = address(new EcdsaProofVerifier());
+        fb = new SimpleBunkerModeAccountFactory(ep, helper, ecdsaVerifier);
+        fs = new SimpleSphincsAccountFactory(ep, helper, address(proofVerifier), ecdsaVerifier);
         RECIPIENT.transfer(1 wei); // the recipient exists, so no transfer pays for creating it
         vm.stopBroadcast();
 
@@ -118,6 +169,9 @@ contract GasReport is Script {
 
         // variant 3, through ERC-4337
         _leanRun(f3.getAddress(pk, 0), abi.encodePacked(address(f3), abi.encodeCall(f3.createAccount, (pk, 0))));
+
+        _bunkerRun();
+        _sphincsRun();
 
         // baseline: eth-infinitism ECDSA SimpleAccount
         (address owner, uint256 key) = makeAddrAndKey("ecdsa owner");

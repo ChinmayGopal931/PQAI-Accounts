@@ -32,8 +32,12 @@ def find(node, sel):
 
 VALIDATE = "0x19822f7c"  # validateUserOp
 labels = ["leanSPHINCS verify(), ABI verifier", "leanSPHINCS PROOF-frame verifier (fallback)"]
-for name in ["V1 single-key", "V2 dual-key, leanSPHINCS sig", "V2 dual-key, ECDSA sig", "V3 frame-ready, via 4337", "ECDSA SimpleAccount (baseline)"]:
+for name in ["V1 single-key", "V2 dual-key, leanSPHINCS sig", "V2 dual-key, ECDSA sig", "V3 frame-ready, via 4337",
+             "Bunker mode (rotating ECDSA)", "SimpleSphincsAccount"]:
     labels += [f"{name}: deploy + transfer", f"{name}: transfer", f"{name}: transfer"]
+labels += ["SimpleSphincsAccount: recovery-key exit"]
+name = "ECDSA SimpleAccount (baseline)"
+labels += [f"{name}: deploy + transfer", f"{name}: transfer", f"{name}: transfer"]
 
 txs = [(t, r) for t, r in zip(run["transactions"], run["receipts"])
        if t["transactionType"] == "CALL" and len(t["transaction"].get("input") or "0x") > 2]  # not CREATEs or fundings

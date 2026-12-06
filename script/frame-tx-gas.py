@@ -28,7 +28,7 @@ intrinsic = FRAME_TX_INTRINSIC_COST + frames * FRAME_TX_PER_FRAME_COST + frame_d
 floor = (FRAME_TX_INTRINSIC_COST + frames * FRAME_TX_PER_FRAME_COST + TX_VALUE_COST
          + TOTAL_COST_FLOOR_PER_TOKEN * 4 * (len(claim) + proof_len))
 
-VERIFY = 10_600     # account side of the VERIFY frame (see README "Gas")
+VERIFY = 12_300     # account side of the VERIFY frame, script/verify-frame-gas.sh less the emulator (see README "Gas")
 TRANSFER = 2_600    # SENDER frame: cold access to an existing recipient
 cases = {
     "enshrined LEANSPHINCS_VERIFIER": 13_200 + 100,      # protocol cost + warm entry access
