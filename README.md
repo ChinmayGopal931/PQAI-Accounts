@@ -208,6 +208,9 @@ The plan's SPHINCS route, built on V3 (so frame transactions work the same way).
 
 ## 7702 sweeper: `Sweeper7702`
 
+Wallet side: `js/` (`@ethlabs/pq-sweeper`, viem) reads holdings, sends the sweep (type 4 on first
+use) and runs rotating-EOA bunker mode. See `js/README.md`.
+
 An EOA delegates to it with EIP-7702 and sends a transaction **to its own address**. No bundler,
 relayer or smart account is needed, and the public mempool carries it like any other transaction.
 
@@ -438,6 +441,7 @@ src/SimpleBunkerModeAccount.sol        bunker mode (+ Factory)
 src/SimpleSphincsAccount.sol           leanSPHINCS account per the plan (+ Factory)
 src/EcdsaProofVerifier.sol             secp256k1 PROOF-frame contract verifier
 src/Sweeper7702.sol                    EIP-7702 batch-and-sweep delegation target
+js/                                    TypeScript (viem) wallet library for the sweeper and rotating EOAs
 src/frame/FrameOps.yul, FrameOps.sol   EIP-8141 instruction helper (real opcodes) and its Solidity side
 signers/leansphincs-ethlib/            Python reference signer, EthLib vectors, fixture generator
 test/                                  Forge tests (78); test/frame/ holds the 8141 emulator

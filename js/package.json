@@ -1,0 +1,25 @@
+{
+  "name": "@ethlabs/pq-sweeper",
+  "version": "0.1.0",
+  "description": "Wallet library for Sweeper7702: move an EOA into a PQ account in one transaction, and bunker mode with rotating EOAs",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "viem": "^2.58.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "@types/node": "^22.0.0"
+  }
+}
