@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import "./LeanSphincsSimpleAccount.sol";
+import "./frame/FrameOps.sol";
 
 /**
  * @title LeanSphincsFrameAccount
@@ -12,8 +13,8 @@ import "./LeanSphincsSimpleAccount.sol";
  *  ERC-4337: unchanged from LeanSphincsSimpleAccount (`validateUserOp`, `execute`, `executeBatch`).
  *
  *  Frame transactions: the account's VERIFY frame calls it from ENTRY_POINT (0xaa) with empty data,
- *  which lands in `receive()`. The account DELEGATECALLs its Yul helper (src/frame/LeanSphincsFrameVerify.yul),
- *  which needs no state beyond the stored key and:
+ *  which lands in `receive()`. Through the EIP-8141 instructions of its helper (src/frame/FrameOps.yul,
+ *  reached by DELEGATECALL), the account:
  *    1. looks through the transaction's PROOF frames for the claim
  *       `(verifier, publicKey, compute_sig_hash(tx))` from a verifier the account trusts:
  *       - the LEANSPHINCS_VERIFIER the protocol will enshrine, recognized by its address range
@@ -36,12 +37,13 @@ import "./LeanSphincsSimpleAccount.sol";
  */
 contract LeanSphincsFrameAccount is LeanSphincsSimpleAccount {
     /// @notice EIP-8141 ENTRY_POINT: the caller of DEFAULT, VERIFY and PROOF frames.
-    address public constant FRAME_ENTRY_POINT = address(0xaa);
+    address public constant FRAME_ENTRY_POINT = FrameOps.ENTRY_POINT;
 
-    /// @notice The VERIFY-frame helper (LeanSphincsFrameVerify.yul), run by DELEGATECALL.
+    /// @notice The EIP-8141 instruction helper (src/frame/FrameOps.yul), run by DELEGATECALL.
     address public immutable frameVerifyHelper;
 
     error AddressLikeKey();
+    error InvalidProof();
 
     constructor(IEntryPoint anEntryPoint, address aFrameVerifyHelper, address aProofVerifier)
         LeanSphincsSimpleAccount(anEntryPoint, aProofVerifier)
@@ -57,13 +59,10 @@ contract LeanSphincsFrameAccount is LeanSphincsSimpleAccount {
         if (msg.sender == FRAME_ENTRY_POINT) _verifyFrame();
     }
 
-    function _verifyFrame() internal {
-        (bool ok, bytes memory ret) = frameVerifyHelper.delegatecall(abi.encode(owner(), proofVerifier));
-        if (!ok) {
-            assembly ("memory-safe") {
-                revert(add(ret, 0x20), mload(ret))
-            }
-        }
+    function _verifyFrame() internal virtual {
+        require(FrameOps.findClaim(frameVerifyHelper, proofVerifier, owner(), FrameOps.LEANSPHINCS_DATA_LENGTH),
+            InvalidProof());
+        FrameOps.approve(frameVerifyHelper);
     }
 
     /// @dev The EntryPoint (ERC-4337), or the account itself (a SENDER frame calling the account).

@@ -23,14 +23,14 @@ contract LeanSphincsFrameAccountTest is AccountTestBase, FrameTxSim {
         _setUpBase();
         _setUpFrames();
         proofVerifier = verifier;
-        // the emulator build of the helper, from test/frame/emulate.py
-        helper = _create(vm.parseBytes(vm.trim(vm.readFile("test/fixtures/frame-verify-emu.initcode"))));
+        // the emulator build of the instruction helper, from test/frame/emulate.py
+        helper = _create(vm.parseBytes(vm.trim(vm.readFile("test/fixtures/frame-ops-emu.initcode"))));
         factory = new LeanSphincsFrameAccountFactory(entryPoint, helper, proofVerifier);
     }
 
     /// The real helper, as Forge compiles it (vm.getCode cannot read a Yul artifact).
     function _realHelper() internal returns (address) {
-        string memory json = vm.readFile("out/LeanSphincsFrameVerify.yul/LeanSphincsFrameVerify.json");
+        string memory json = vm.readFile("out/FrameOps.yul/FrameOps.json");
         return _create(vm.parseJsonBytes(json, ".bytecode.object"));
     }
 
@@ -43,19 +43,19 @@ contract LeanSphincsFrameAccountTest is AccountTestBase, FrameTxSim {
 
     function _proofFrame(address verifier, bytes32 key) internal pure returns (Frame memory) {
         // msg = 0: the canonical signature hash. The proof is filled in after signing.
-        return Frame(PROOF, 0, verifier, bytes.concat(key, bytes32(0), new bytes(7740)));
+        return Frame(PROOF, 0, verifier, bytes.concat(key, bytes32(0), new bytes(7740)), 0, 0, 0);
     }
 
     function _deployFrame(bytes32 key, uint256 salt) internal view returns (Frame memory) {
-        return Frame(DEFAULT, 0, address(factory), abi.encodeCall(factory.createAccount, (key, salt)));
+        return Frame(DEFAULT, 0, address(factory), abi.encodeCall(factory.createAccount, (key, salt)), 0, 0, 0);
     }
 
     function _verifyFrame(uint8 flags) internal pure returns (Frame memory) {
-        return Frame(VERIFY, flags, address(0), "");
+        return Frame(VERIFY, flags, address(0), "", 0, 0, 0);
     }
 
     function _senderFrame(address target, bytes memory data) internal pure returns (Frame memory) {
-        return Frame(SENDER, 0, target, data);
+        return Frame(SENDER, 0, target, data, 0, 0, 0);
     }
 
     /// Signs the transaction's signature hash with `seed` into every PROOF frame, then runs it.
@@ -212,7 +212,7 @@ contract LeanSphincsFrameAccountTest is AccountTestBase, FrameTxSim {
         // a real signature by the right key, but over an explicit msg rather than the tx's sig hash
         bytes32 m = keccak256("some other message");
         bytes memory proof = bytes.concat(publicKey, m, _sign(SEED, m));
-        (f[0], f[1]) = (Frame(PROOF, 0, ENSHRINED_LEANSPHINCS, proof), _verifyFrame(3));
+        (f[0], f[1]) = (Frame(PROOF, 0, ENSHRINED_LEANSPHINCS, proof, 0, 0, 0), _verifyFrame(3));
         bytes32 h = _sigHash(sender, 0, f);
         vm.expectRevert(abi.encodeWithSignature("InvalidProof()"));
         this.runExternal(sender, h, f);
@@ -259,11 +259,11 @@ contract LeanSphincsFrameAccountTest is AccountTestBase, FrameTxSim {
         (bool ok,) = address(account).call("");
         assertFalse(ok, "halts on TXPARAM");
         // and the helper refuses direct calls
-        (ok,) = real.call(abi.encode(publicKey, proofVerifier));
+        (ok,) = real.call(abi.encode(uint256(3)));
         assertFalse(ok);
     }
 
-    /// The real helper's code uses exactly the four EIP-8141 instructions the emulator replaces.
+    /// The real helper's code uses exactly the five EIP-8141 instructions the emulator replaces.
     function testRealHelperUsesTheEip8141Instructions() public {
         bytes memory code = _realHelper().code;
         bool[256] memory seen;
@@ -273,6 +273,7 @@ contract LeanSphincsFrameAccountTest is AccountTestBase, FrameTxSim {
             if (op >= 0x60 && op <= 0x7f) i += op - 0x5f;
         }
         assertTrue(seen[0xb0], "TXPARAM");
+        assertTrue(seen[0xb2], "FRAMEDATACOPY");
         assertTrue(seen[0xb3], "FRAMEPARAM");
         assertTrue(seen[0xb4], "HASCLAIM");
         assertTrue(seen[0xaa], "APPROVE");

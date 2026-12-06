@@ -5,8 +5,9 @@ import "forge-std/Test.sol";
 import "../../src/LeanSphincsVerifier.sol";
 
 /// @notice EIP-8141 (lightclient/EIPs 040e94a) frame-transaction context for Forge, which has no frame
-///         transactions: the emulator build of the VERIFY helper (test/frame/LeanSphincsFrameVerifyEmu.yul)
-///         asks this contract for TXPARAM, FRAMEPARAM and HASCLAIM, and applies APPROVE through it.
+///         transactions: the emulator build of the instruction helper (test/frame/emulated/FrameOpsEmu.yul)
+///         asks this contract for TXPARAM, FRAMEPARAM, FRAMEDATACOPY and HASCLAIM, and applies APPROVE
+///         through it.
 ///         It lives at EMU (vm.etch), the address emulate.py compiles into the helper.
 contract FrameEmulator {
     uint8 constant DEFAULT = 0;
@@ -18,6 +19,10 @@ contract FrameEmulator {
         uint8 mode;
         uint8 flags;
         address resolvedTarget;
+        uint256 value;
+        uint256 executionLimit;
+        uint256 stateLimit;
+        bytes data;
     }
 
     bytes32 public sigHash;
@@ -41,8 +46,10 @@ contract FrameEmulator {
         payer = address(0);
     }
 
-    function pushFrame(uint8 mode, uint8 flags, address resolvedTarget) external {
-        frames.push(FrameInfo(mode, flags, resolvedTarget));
+    function pushFrame(uint8 mode, uint8 flags, address resolvedTarget, uint256 value, uint256 executionLimit,
+        uint256 stateLimit, bytes calldata data) external
+    {
+        frames.push(FrameInfo(mode, flags, resolvedTarget, value, executionLimit, stateLimit, data));
     }
 
     function setCurrent(uint256 i) external { current = i; }
@@ -65,10 +72,24 @@ contract FrameEmulator {
         if (i >= frames.length) revert Halt("FRAMEPARAM: frame index out of bounds");
         FrameInfo memory f = frames[i];
         if (p == 0x00) return uint160(f.resolvedTarget);
+        if (p == 0x01) return f.executionLimit;
         if (p == 0x02) return f.mode;
         if (p == 0x03) return f.flags;
+        if (p == 0x04) return f.data.length;
         if (p == 0x06) return f.flags & 3;
+        if (p == 0x07) return (f.flags >> 2) & 1;
+        if (p == 0x08) return f.value;
+        if (p == 0x09) return f.stateLimit;
         revert Halt("FRAMEPARAM: param not emulated");
+    }
+
+    /// FRAMEDATACOPY's data source: the frame's data, never a proof frame's (nor from one).
+    function frameData(uint256 i, uint256 offset, uint256 length) external view returns (bytes memory out) {
+        if (frames[current].mode == PROOF || i >= frames.length) revert Halt("FRAMEDATACOPY: out of bounds");
+        FrameInfo storage f = frames[i];
+        if (f.mode == PROOF) revert Halt("FRAMEDATACOPY: proof frame data");
+        out = new bytes(length);
+        for (uint256 j = 0; j < length; j++) if (offset + j < f.data.length) out[j] = f.data[offset + j];
     }
 
     function hasClaim(uint256 verifier, bytes32 key, bytes32 msg_) external view returns (uint256) {
@@ -109,6 +130,8 @@ abstract contract FrameTxSim is Test {
     /// Stand-in for LEANSPHINCS_VERIFIER (TBD in the spec): any address in the EIP-1352 range
     /// outside the RIP range. The simulator evaluates claims to it natively (see _proofHolds).
     address constant ENSHRINED_LEANSPHINCS = address(0x12);
+    /// Stand-in for SECP256K1_VERIFIER (TBD in the spec), evaluated natively as well.
+    address constant ENSHRINED_SECP256K1 = address(0x13);
 
     uint8 constant DEFAULT = 0;
     uint8 constant VERIFY = 1;
@@ -120,10 +143,14 @@ abstract contract FrameTxSim is Test {
         uint8 flags;
         address target; // address(0): tx.sender
         bytes data;
+        uint256 value; // SENDER frames only
+        uint256 executionLimit; // reported through FRAMEPARAM; the simulator runs frames with all gas
+        uint256 stateLimit; // reported through FRAMEPARAM only
     }
 
     FrameEmulator emu;
     LeanSphincsVerifier nativeLeanSphincs;
+    bool lastSenderFrameOk;
 
     error TxInvalid(uint256 frame, string why);
 
@@ -148,12 +175,13 @@ abstract contract FrameTxSim is Test {
                 for (uint256 j = 0; j < 64; j++) claim[j] = d[j];
                 d = abi.encode(claim, d.length - 64);
             }
-            acc = abi.encode(acc, f.mode, f.flags, f.target, d);
+            acc = abi.encode(acc, f.mode, f.flags, f.target, d, f.value, f.executionLimit, f.stateLimit);
         }
         return keccak256(acc);
     }
 
     function _proofHolds(address verifier, bytes memory input) internal view returns (bool) {
+        if (verifier == ENSHRINED_SECP256K1) return _secp256k1Verifier(input);
         if (verifier == ENSHRINED_LEANSPHINCS) {
             if (input.length != 7804) return false;
             (bytes32 key, bytes32 m) = abi.decode(input, (bytes32, bytes32));
@@ -166,10 +194,33 @@ abstract contract FrameTxSim is Test {
         return ok;
     }
 
+    /// The spec's secp256k1_verifier, transcribed.
+    function _secp256k1Verifier(bytes memory input) internal pure returns (bool) {
+        if (input.length != 129) return false;
+        bytes32 key;
+        bytes32 m;
+        uint8 v = uint8(input[64]);
+        uint256 r;
+        uint256 s;
+        assembly {
+            key := mload(add(input, 0x20))
+            m := mload(add(input, 0x40))
+            r := mload(add(input, 0x61))
+            s := mload(add(input, 0x81))
+        }
+        uint256 n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141;
+        if (v > 1 || !(0 < r && r < n) || !(0 < s && s <= n / 2)) return false;
+        address signer = ecrecover(m, v + 27, bytes32(r), bytes32(s));
+        return signer != address(0) && key == bytes32(uint256(uint160(signer)));
+    }
+
     /// Executes `frames` for `sender`; reverts TxInvalid where EIP-8141 makes the transaction invalid.
     function _runFrameTx(address sender, bytes32 sigHash, Frame[] memory frames) internal {
         emu.reset(sigHash, sender);
-        for (uint256 i = 0; i < frames.length; i++) emu.pushFrame(frames[i].mode, frames[i].flags, _resolved(frames[i], sender));
+        for (uint256 i = 0; i < frames.length; i++) {
+            Frame memory f = frames[i];
+            emu.pushFrame(f.mode, f.flags, _resolved(f, sender), f.value, f.executionLimit, f.stateLimit, f.data);
+        }
 
         for (uint256 i = 0; i < frames.length; i++) {
             Frame memory f = frames[i];
@@ -187,9 +238,10 @@ abstract contract FrameTxSim is Test {
                 emu.addClaim(target, key, m);
             } else if (f.mode == SENDER) {
                 if (!emu.senderApproved()) revert TxInvalid(i, "SENDER frame before sender approval");
+                if (f.value > 0) vm.deal(address(this), address(this).balance + f.value);
                 vm.prank(sender, sender);
-                (bool ok,) = target.call(f.data);
-                ok; // a reverted SENDER frame does not invalidate the transaction
+                (bool ok,) = target.call{value: f.value}(f.data);
+                lastSenderFrameOk = ok; // a reverted SENDER frame does not invalidate the transaction
             } else {
                 vm.prank(ENTRY_POINT_8141, ENTRY_POINT_8141);
                 (bool ok, bytes memory ret) = target.call(f.data);
