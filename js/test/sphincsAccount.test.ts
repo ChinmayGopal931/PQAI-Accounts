@@ -46,7 +46,7 @@ before(async () => {
   token = await env.deploy("SweepTokens.sol", "TestToken")
 
   owner = leanSphincsOwner(SEED)
-  nextOwner = leanSphincsOwner(NEXT_SEED)
+  nextOwner = leanSphincsOwner(hexToBytes(NEXT_SEED))
   account = await toSimpleSphincsAccount({ ...config(), owner })
   next = await toSimpleSphincsAccount({ ...config(), owner: nextOwner, address: account.address })
   const hash = await env.funder.sendTransaction({ to: account.address, value: parseEther("1") })

@@ -6,7 +6,7 @@ import {
   type SmartAccount, type SmartAccountImplementation, entryPoint09Abi, entryPoint09Address, getUserOperationHash, toSmartAccount,
 } from "viem/account-abstraction"
 import { simpleSphincsAccountAbi, simpleSphincsAccountFactoryAbi } from "./abi.ts"
-import { SIGNATURE_BYTES, keyGen, sign } from "./leansphincs.ts"
+import { SIGNATURE_BYTES, signer } from "./leansphincs.ts"
 
 /** A leanSPHINCS key that can sign: the owner key of a SimpleSphincsAccount. */
 export interface LeanSphincsOwner {
@@ -17,15 +17,15 @@ export interface LeanSphincsOwner {
 }
 
 /**
- * The owner for a 32-byte seed. The seed is the whole secret key: key generation (done here) and every
- * signature rebuild the key's trees from it, on the calling thread. A wallet that signs elsewhere (a
- * worker, other custody) passes its own `LeanSphincsOwner` instead.
+ * The owner for a 32-byte seed. The seed is the whole secret key: key generation (done here) builds the
+ * key's top tree once, and every signature rebuilds the trees under it, on the calling thread. A wallet
+ * that signs elsewhere (a worker, other custody) passes its own `LeanSphincsOwner` instead.
  */
-export function leanSphincsOwner(seed: Hex): LeanSphincsOwner {
-  const secret = hexToBytes(seed)
+export function leanSphincsOwner(seed: Hex | Uint8Array): LeanSphincsOwner {
+  const key = signer(typeof seed === "string" ? hexToBytes(seed) : seed)
   return {
-    publicKey: bytesToHex(keyGen(secret)),
-    sign: async ({ hash }) => bytesToHex(sign(secret, hexToBytes(hash))),
+    publicKey: bytesToHex(key.publicKey),
+    sign: async ({ hash }) => bytesToHex(key.sign(hexToBytes(hash))),
   }
 }
 

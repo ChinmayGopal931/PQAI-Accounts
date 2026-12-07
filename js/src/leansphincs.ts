@@ -8,9 +8,9 @@
  * trees of height 10. A hypertree of WOTS+C keys (64 chains of 4 positions, digit sum 128) signs its
  * public key, on three layers of heights 8, 8 and 10 from the bottom.
  *
- * The secret key is a 32-byte seed, and key generation and signing rebuild everything from it. The
- * public key is PK.seed | PK.root (32 bytes) and a signature is 7,740 bytes. Signing is deterministic.
- * Never sign more than 2^30 messages with one seed: nothing here counts them.
+ * The secret key is a 32-byte seed, and key generation and signing rebuild everything from it (`signer`
+ * keeps the top tree). The public key is PK.seed | PK.root (32 bytes) and a signature is 7,740 bytes.
+ * Signing is deterministic. Never sign more than 2^30 messages with one seed: nothing here counts them.
  */
 import { keccak_256 } from "@noble/hashes/sha3.js"
 import { concatBytes, isBytes } from "@noble/hashes/utils.js"
@@ -392,7 +392,33 @@ export function keyGen(seed: Uint8Array): Uint8Array {
 export function sign(seed: Uint8Array, message: Uint8Array): Uint8Array {
   requireLength(seed, SEED_BYTES, "seed")
   requireLength(message, MESSAGE_BYTES, "message")
-  const { pkSeed, skPrf, prf, top } = expandSeed(seed)
+  return signWith(expandSeed(seed), message)
+}
+
+/** A key that signs, its top tree built once (see `signer`). */
+export interface Signer {
+  publicKey: Uint8Array
+  sign: (message: Uint8Array) => Uint8Array
+}
+
+/**
+ * A signer for one seed, which it copies. It builds the key's top tree once: that tree is about half of
+ * what `sign` computes, so each signature takes about half as long. The signatures are the same.
+ */
+export function signer(seed: Uint8Array): Signer {
+  requireLength(seed, SEED_BYTES, "seed")
+  const key = expandSeed(seed.slice())
+  return {
+    publicKey: concatBytes(key.pkSeed, treeRoot(key.top)),
+    sign: (message) => {
+      requireLength(message, MESSAGE_BYTES, "message")
+      return signWith(key, message)
+    },
+  }
+}
+
+function signWith(key: ReturnType<typeof expandSeed>, message: Uint8Array): Uint8Array {
+  const { pkSeed, skPrf, prf, top } = key
   const randomizer = prfMsg(skPrf, pkSeed, message)
   const digest = hMsg(randomizer, pkSeed, treeRoot(top), message)
   const { idx, leaves } = digestFields(digest)
@@ -407,7 +433,12 @@ export function sign(seed: Uint8Array, message: Uint8Array): Uint8Array {
     parts.push(be32(counter), chainValues, path)
     signed = treeRoot(tree)
   }
-  return concatBytes(...parts)
+  const signature = concatBytes(...parts)
+  // Against faults: a signature that does not verify can show a one-time key signing a second value.
+  if (!verify(concatBytes(pkSeed, treeRoot(top)), message, signature)) {
+    throw new Error("leanSPHINCS: the signature does not verify")
+  }
+  return signature
 }
 
 /**

@@ -53,6 +53,18 @@ describe("leanSPHINCS signer: EthLib vectors at f0e41b61", () => {
     }
   })
 
+  it("signer: the same public key and signatures, from its own copy of the seed", () => {
+    const { input, output } = signCases.find(({ name }) => name === "sign_known_answer")!
+    const seed = input.seed!.slice()
+    const key = leanSphincs.signer(seed)
+    assert.equal(bytesToHex(key.publicKey), bytesToHex(leanSphincs.keyGen(seed)))
+    assert.equal(bytesToHex(key.sign(input.message!)), bytesToHex(output as Uint8Array))
+    seed.fill(0)
+    assert.equal(bytesToHex(key.sign(input.message!)), bytesToHex(output as Uint8Array))
+    assert.throws(() => leanSphincs.signer(seed.subarray(1)), RangeError)
+    assert.throws(() => key.sign(seed.subarray(1)), RangeError)
+  })
+
   it("verify: accepts the valid cases and rejects the tampered and malformed ones", () => {
     for (const { name, input, output } of verifyCases) {
       assert.equal(leanSphincs.verify(input.public_key!, input.message!, input.signature!), output ?? false, name)
