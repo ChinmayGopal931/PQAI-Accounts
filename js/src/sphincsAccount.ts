@@ -1,6 +1,6 @@
 import {
   type Address, type Hex, type TypedDataDefinition, bytesToHex, concat, encodeFunctionData, hashMessage, hashTypedData,
-  hexToBytes, size, zeroAddress,
+  hexToBytes, keccak256, size, toHex, zeroAddress,
 } from "viem"
 import {
   type SmartAccount, type SmartAccountImplementation, entryPoint09Abi, entryPoint09Address, getUserOperationHash, toSmartAccount,
@@ -48,8 +48,13 @@ const MAX_VERIFICATION_GAS = 500_000n
 
 const SIG_TYPE_SPHINCS = "0x00"
 
-// Non-zero bytes, as in a real signature, so a bundler prices the calldata the same.
-const STUB_SIGNATURE = concat([SIG_TYPE_SPHINCS, `0x${"ff".repeat(SIGNATURE_BYTES)}`])
+// Pseudorandom bytes, none of them zero, so a bundler prices the calldata as it does a real signature's,
+// also when it prices it compressed.
+const STUB_SIGNATURE = (() => {
+  const blocks = Array.from({ length: Math.ceil(SIGNATURE_BYTES / 32) }, (_, i) => keccak256(toHex(i, { size: 32 }), "bytes"))
+  const stream = concat(blocks).subarray(0, SIGNATURE_BYTES).map((byte) => byte || 1)
+  return concat([SIG_TYPE_SPHINCS, bytesToHex(stream)])
+})()
 
 /**
  * The digest the owner key signs for EIP-1271, as the account's `replaySafeHash`: `hash` bound to the

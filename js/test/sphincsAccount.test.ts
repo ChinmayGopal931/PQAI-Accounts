@@ -187,6 +187,7 @@ describe("toSimpleSphincsAccount", () => {
     await env.publicClient.waitForTransactionReceipt({ hash })
     const unsigned = await prepare(account, [{ to: payee, value: 1n }])
     assert.equal(size(unsigned.signature), size(first.signature))
+    assert.equal(hexToBytes(slice(unsigned.signature, 1)).includes(0), false)
 
     // what a bundler measures: the least limit at which validation runs to its end with the stub, a signature error
     let low = 0n, high = VERIFICATION_GAS_FLOOR
