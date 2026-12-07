@@ -27,9 +27,9 @@ export async function startAnvil() {
     try { await publicClient.getBlockNumber(); break } catch { if (i > 100) throw new Error("anvil did not start"); await new Promise((r) => setTimeout(r, 100)) }
   }
   const funder = createWalletClient({ account: privateKeyToAccount(FUNDER_KEY), chain, transport })
-  async function deploy(file: string, name: string): Promise<Address> {
+  async function deploy(file: string, name: string, args: unknown[] = []): Promise<Address> {
     const { abi, bytecode } = artifact(file, name)
-    const hash = await funder.deployContract({ abi, bytecode })
+    const hash = await funder.deployContract({ abi, bytecode, args })
     const r = await publicClient.waitForTransactionReceipt({ hash })
     return r.contractAddress!
   }
