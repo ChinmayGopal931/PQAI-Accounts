@@ -71,6 +71,9 @@ async function prepare(from: SimpleSphincsAccount, calls: { to: Address; value?:
 
 const signed = async (from: SimpleSphincsAccount, op: Op): Promise<Op> => ({ ...op, signature: await from.signUserOperation(op) })
 
+/** The verification gas the account asks for `op`. */
+const floor = (op: Op) => (op.factory ? DEPLOY_VERIFICATION_GAS_FLOOR : VERIFICATION_GAS_FLOOR) + 2n * BigInt(size(op.callData))
+
 const handleOps = (op: Op) => ({
   address: entryPoint, abi: entryPoint09Abi, functionName: "handleOps",
   args: [[toPackedUserOperation(op)], env.funder.account.address], gas: 2_000_000n,
@@ -120,7 +123,7 @@ describe("toSimpleSphincsAccount", () => {
 
   it("deploys the account and transfers ETH in one UserOperation", async () => {
     assert.equal(first.factory, factory)
-    assert.equal(first.verificationGasLimit, DEPLOY_VERIFICATION_GAS_FLOOR)
+    assert.equal(first.verificationGasLimit, floor(first))
     assert.equal(await account.isDeployed(), false)
     assert.equal(await send(first), true)
     assert.equal(await account.isDeployed(), true)
@@ -135,7 +138,7 @@ describe("toSimpleSphincsAccount", () => {
       { to: payee, value: 5n },
     ]))
     assert.equal(op.factory, undefined)
-    assert.equal(op.verificationGasLimit, VERIFICATION_GAS_FLOOR)
+    assert.equal(op.verificationGasLimit, floor(op))
     assert.equal(await send(op), true)
     assert.equal(await balance(payee), 10n)
     assert.equal(await balance(account.address), 990n)

@@ -1,6 +1,6 @@
 import {
   type Address, type Hex, type PublicClient, type TypedDataDefinition, bytesToHex, concat, encodeFunctionData, hashMessage,
-  hashTypedData, hexToBytes, zeroAddress,
+  hashTypedData, hexToBytes, size, zeroAddress,
 } from "viem"
 import {
   type SmartAccount, type SmartAccountImplementation, entryPoint09Abi, entryPoint09Address, getUserOperationHash, toSmartAccount,
@@ -30,15 +30,20 @@ export function leanSphincsOwner(seed: Hex | Uint8Array): LeanSphincsOwner {
 }
 
 /**
- * Floors for `verificationGasLimit`. The verifier rejects a stub signature at its first WOTS+C digit-sum
- * check, about 51,500 gas before it accepts a real one, so a limit estimated with the stub is too low for
- * the signed operation. Measured on anvil, a signed operation needs up to 140,934, and up to 332,118 when
- * it also deploys the account. Each floor is 35-42% above its case, so the limit stays near the gas used,
- * and both are below ERC-7562's MAX_VERIFICATION_GAS of 500,000.
+ * Floors for `verificationGasLimit`. viem keeps the account's limit over the bundler's estimate, which is
+ * too low anyway: the verifier rejects a stub signature at its first WOTS+C digit-sum check, about 51,500
+ * gas before it accepts a real one. Measured on anvil with viem's nonce, a new key for each operation, a
+ * signed operation needs 149,275 when the account's EntryPoint deposit covers the prefund, 175,135 when
+ * the account tops it up from zero, and up to 332,119 when it also deploys the account. callData adds
+ * about 1 gas per byte (219,961 with 48 KB), so the limit is a floor plus `CALLDATA_BYTE_GAS` per byte,
+ * kept below ERC-7562's MAX_VERIFICATION_GAS of 500,000 (LIM-060).
  */
-export const VERIFICATION_GAS_FLOOR = 200_000n
+export const VERIFICATION_GAS_FLOOR = 250_000n
 /** The floor when the UserOperation also deploys the account. */
 export const DEPLOY_VERIFICATION_GAS_FLOOR = 450_000n
+
+const CALLDATA_BYTE_GAS = 2n
+const MAX_VERIFICATION_GAS = 500_000n
 
 const SIG_TYPE_SPHINCS = "0x00"
 
@@ -148,9 +153,11 @@ export async function toSimpleSphincsAccount(p: ToSimpleSphincsAccountParameters
 
     userOperation: {
       // viem asks before the bundler, and keeps this over the bundler's estimate
-      async estimateGas({ factory, verificationGasLimit: requested = 0n }) {
-        const floor = factory ? DEPLOY_VERIFICATION_GAS_FLOOR : VERIFICATION_GAS_FLOOR
-        return { verificationGasLimit: requested > floor ? requested : floor }
+      async estimateGas({ callData = "0x", factory, verificationGasLimit: requested = 0n }) {
+        const base = factory ? DEPLOY_VERIFICATION_GAS_FLOOR : VERIFICATION_GAS_FLOOR
+        const floor = base + CALLDATA_BYTE_GAS * BigInt(size(callData))
+        const limit = floor < MAX_VERIFICATION_GAS ? floor : MAX_VERIFICATION_GAS - 1n
+        return { verificationGasLimit: requested > limit ? requested : limit }
       },
     },
   })
