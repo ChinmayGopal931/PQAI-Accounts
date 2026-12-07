@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process"
 import { readFileSync } from "node:fs"
+import { type AddressInfo, createServer } from "node:net"
 import { fileURLToPath } from "node:url"
 import { type Abi, type Address, type Hex, createPublicClient, createWalletClient, defineChain, http } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
@@ -14,8 +15,18 @@ export function artifact(file: string, name: string): { abi: Abi; bytecode: Hex 
 
 export const FUNDER_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80" as const
 
+/** A port the system picks, so test files that start anvil at the same time get different ones. */
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer().on("error", reject).listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as AddressInfo
+      server.close(() => resolve(port))
+    })
+  })
+}
+
 export async function startAnvil() {
-  const port = 9000 + Math.floor(Math.random() * 1000)
+  const port = await freePort()
   const proc: ChildProcess = spawn(`${process.env.HOME}/.foundry/bin/anvil`, ["--port", String(port), "--silent"], { stdio: "ignore" })
   const chain = defineChain({
     id: 31337, name: "anvil", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
