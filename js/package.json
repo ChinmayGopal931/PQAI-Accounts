@@ -1,7 +1,7 @@
 {
   "name": "@ethlabs/pq-sweeper",
   "version": "0.1.0",
-  "description": "Wallet library for Sweeper7702: move an EOA into a PQ account in one transaction, and bunker mode with rotating EOAs",
+  "description": "Wallet library for Sweeper7702 (move an EOA into a PQ account in one transaction, and bunker mode with rotating EOAs), a viem smart account for SimpleSphincsAccount, and a leanSPHINCS signer",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -8,10 +8,12 @@ It covers two flows:
 - **Bunker mode with rotating EOAs.** Every action is sent by a fresh EOA, which hands everything to
   the next fresh EOA in the same transaction.
 
-The EOA sends an ordinary transaction to its own address. There is no bundler or relayer.
+In both flows the EOA sends an ordinary transaction to its own address: they need no bundler or
+relayer.
 
 It also has a viem smart account for `SimpleSphincsAccount` (`../src/SimpleSphincsAccount.sol`),
-with a leanSPHINCS signer: see [below](#a-smart-account-for-simplesphincsaccount).
+with a leanSPHINCS signer. That account does send its UserOperations through a bundler: see
+[below](#a-smart-account-for-simplesphincsaccount).
 
 ```sh
 npm install
@@ -119,39 +121,53 @@ const signature = await account.signMessage({ message: "hello" })
   address commits to the first owner key, so after `rotateOwnerKey` pass the new owner and
   `address`.
 - **Calls** go through `execute`, or `executeBatch` when there are several. Owner-only functions
-  (`rotateOwnerKey`, `setRecoveryKey`) are calls to `account.address`; `account.abi` has them.
+  (`rotateOwnerKey`, `setRecoveryKey`, `withdrawDepositTo`) are calls to `account.address`;
+  `account.abi` has them.
 - **Signatures** are `0x00 ‖ leanSPHINCS signature` (7,741 bytes): over the EntryPoint's hash for
   a UserOperation, and over `replaySafeHash(hash)` for `signMessage` and `signTypedData`
   (EIP-1271).
 - **The owner** is `{ publicKey, sign }`. `leanSphincsOwner(seed)` makes one from a 32-byte seed
   with the signer in `src/leansphincs.ts`, also exported as `leanSphincs` (`keyGen`, `sign`,
-  `verify`).
+  `signer`, `verify`).
   - The signer is a TypeScript port of EthLib f0e41b61. It passes all 35 vectors in
     `../signers/leansphincs-ethlib/vectors`, and the tests verify its signatures on chain.
-  - A signature is several hundred thousand Keccak calls: about 3 s in Node, on the calling
-    thread. A wallet that signs in a worker passes its own owner.
-- **Verification gas.** The verifier rejects a stub signature at its first WOTS+C digit-sum check,
-  about 51,500 gas before it accepts a real one, and a bundler estimates with the stub. The least
-  `verificationGasLimit` that `handleOps` accepts, on anvil, for one ETH transfer:
+  - `leanSphincsOwner` builds the key's top tree once, about 1.6 s in Node. Each signature then
+    takes about 1.5 s, on the calling thread, and is verified before it is returned.
+    (`leanSphincs.sign` rebuilds the top tree for every signature: about 3.2 s.) A wallet that
+    signs in a worker passes its own owner.
+- **Verification gas.** viem asks the account for its gas limits before it asks the bundler, and
+  uses the account's `verificationGasLimit` instead of the bundler's estimate. So every
+  UserOperation carries the limit the account sets, unless you pass a higher
+  `verificationGasLimit` to `sendUserOperation`. viem's standalone `estimateUserOperationGas`
+  does not apply it: it returns the bundler's estimate.
 
-  | | stub signature | real signature |
+  The account sets `VERIFICATION_GAS_FLOOR`, 250,000, or `DEPLOY_VERIFICATION_GAS_FLOOR`,
+  450,000, when the UserOperation deploys the account, plus 2 gas per byte of callData. It stops
+  at 499,999: ERC-7562 wants the limit lower than its `MAX_VERIFICATION_GAS` of 500,000 (LIM-060).
+
+  The least `verificationGasLimit` that `handleOps` accepts for a signed UserOperation, on anvil,
+  with viem's nonce (a new nonce key for every operation), next to the limit the account sets. It
+  varies by a few gas with the signature.
+
+  | | needed | set |
   |---|---:|---:|
-  | Later operation, paid from the account's EntryPoint deposit | 80,645 | **132,174** |
-  | Later operation, the account tops up its deposit | 89,405 | **140,934** |
-  | First operation (deploys the account) | 254,943 | **306,471** |
-  | First operation, with a recovery key | 274,843 | **326,376** |
-  | First operation, recovery key, 30-call batch (7.7 KB of callData) | 280,591 | **332,118** |
+  | Later operation: an ETH transfer, the EntryPoint deposit covers the prefund | 149,275 | 250,264 |
+  | Later operation: an ETH transfer, the account tops up a deposit of zero | 175,135 | 250,264 |
+  | The same, with 24 KB of callData | 195,241 | 299,416 |
+  | The same, with 48 KB of callData | 219,961 | 348,568 |
+  | The same, with 96 KB of callData | 283,215 | 446,872 |
+  | First operation (deploys the account): an ETH transfer | 306,474 | 450,264 |
+  | First operation, with a recovery key | 326,372 | 450,264 |
+  | First operation, recovery key, 30-call batch (7.7 KB of callData) | 332,119 | 465,496 |
+  | First operation, recovery key, 48 KB of callData | 371,250 | 499,999 |
 
-  - With 30% added to the stub estimate, a later operation is still about 25,000 short. A first
-    operation needs about 20% added.
-  - So the account sets `verificationGasLimit` in viem's `userOperation.estimateGas` hook, as
-    viem's Coinbase account does for WebAuthn owners: `DEPLOY_VERIFICATION_GAS_FLOOR`, 450,000,
-    when the UserOperation deploys the account, and `VERIFICATION_GAS_FLOOR`, 200,000, after it.
-    Each is 35-42% above its rows, and both are below ERC-7562's `MAX_VERIFICATION_GAS` of
-    500,000. A higher limit passed to `sendUserOperation` is kept.
-  - Unused verification gas is not charged; it only raises the prefund. Keeping the limit near the
-    gas used keeps the prefund small, and passes bundlers that refuse a UserOperation using too
-    little of its verification gas.
+  - The bundler's estimate would be too low anyway. A bundler estimates with the stub signature,
+    which the verifier rejects at its first WOTS+C digit-sum check, about 51,500 gas before it
+    accepts a real one. For the second row it measures 123,605, or 160,686 with 30% added.
+  - A new nonce key costs 17,100 of this. Topping up the deposit costs 8,760, and 17,100 more
+    when the deposit starts at zero. The first-operation rows include all three. callData costs
+    about 1 gas per byte: 0.8 up to 24 KB, 1.3 from 48 KB to 96 KB.
+  - Unused verification gas is not charged; it only raises the prefund.
 
 Limits:
 
@@ -162,7 +178,12 @@ Limits:
   signatures: a key is rated for 2^30.
 - **Signatures before deployment do not verify.** viem wraps them as ERC-6492, but the factory
   only deploys for the EntryPoint's SenderCreator, so a verifier cannot deploy the account first.
+- **Over ERC-7562's size limit.** A UserOperation from this account is about 8,400 bytes, packed
+  and ABI-encoded: 8,352 for an ETH transfer and 8,480 when it also deploys the account, 7,741
+  of them the signature. ERC-7562's `MAX_USEROP_SIZE` is 8,192 (LIM-010), so a bundler or mempool
+  that enforces it will refuse the UserOperation.
 - **No bundler has run it.** The tests bundle each UserOperation themselves, with `handleOps`.
+  Where they send through viem's bundler client, a test transport stands in for the bundler.
 - **The recovery-key exit** (type `0x01`) and frame transactions are not covered.
 
 Not covered here: UserOperation builders and signers for `SimpleBunkerModeAccount`.
