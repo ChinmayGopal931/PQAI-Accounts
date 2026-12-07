@@ -8,3 +8,4 @@ export {
   type RotateParameters, type RotateResult, type RotatingEoaOptions,
   bunkerPath, chainSegment, findCurrentIndex, rotate, rotatingAccount,
 } from "./rotation.ts"
+export * as leanSphincs from "./leansphincs.ts"
