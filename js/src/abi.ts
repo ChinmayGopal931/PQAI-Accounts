@@ -267,8 +267,21 @@ export const erc1155BalanceAbi = [
 ] as const
 
 // Generated from out/SimpleSphincsAccount.sol/SimpleSphincsAccount.json (forge build). Only what a wallet uses over
-// ERC-4337: execution, the two keys, EIP-1271, and their events and errors.
+// ERC-4337: execution, the two keys, the EntryPoint deposit, EIP-1271, and their events and errors.
 export const simpleSphincsAccountAbi = [
+  {
+    "type": "function",
+    "name": "entryPoint",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract IEntryPoint"
+      }
+    ],
+    "stateMutability": "view"
+  },
   {
     "type": "function",
     "name": "execute",
@@ -321,6 +334,19 @@ export const simpleSphincsAccountAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "getDeposit",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -412,6 +438,24 @@ export const simpleSphincsAccountAbi = [
         "name": "aRecoveryKey",
         "type": "address",
         "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "withdrawDepositTo",
+    "inputs": [
+      {
+        "name": "withdrawAddress",
+        "type": "address",
+        "internalType": "address payable"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "outputs": [],
