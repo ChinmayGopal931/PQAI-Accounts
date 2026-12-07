@@ -1,8 +1,8 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
-  type Address, type Hex, encodeFunctionData, erc20Abi, hashMessage, hashTypedData, hexToBytes, keccak256, pad, parseEther,
-  parseEventLogs, parseGwei, size, slice, toHex, zeroAddress,
+  type Address, type Hex, createPublicClient, encodeFunctionData, erc20Abi, hashMessage, hashTypedData, hexToBytes, keccak256, pad,
+  parseEther, parseEventLogs, parseGwei, size, slice, toHex, zeroAddress,
 } from "viem"
 import { type UserOperation, entryPoint09Abi, toPackedUserOperation } from "viem/account-abstraction"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
@@ -109,6 +109,13 @@ describe("toSimpleSphincsAccount", () => {
     assert.notEqual(withRecovery.address, account.address)
     // the factory refuses a key that could be a left-padded address
     await assert.rejects(toSimpleSphincsAccount({ ...config(), owner: { ...owner, publicKey: pad(payee) } }), /AddressLikeKey/)
+  })
+
+  it("refuses a client without a chain, and an owner's signature of the wrong length", async () => {
+    const client = createPublicClient({ transport: env.transport })
+    await assert.rejects(toSimpleSphincsAccount({ ...config(), client, owner }), /needs a client with a `chain`/)
+    const short = await toSimpleSphincsAccount({ ...config(), owner: { ...owner, sign: async () => "0x00" } })
+    await assert.rejects(short.signMessage({ message }), /must be 7740 bytes, not 1/)
   })
 
   it("signs the hash the EntryPoint computes for the UserOperation", async () => {

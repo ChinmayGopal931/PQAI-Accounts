@@ -1,10 +1,11 @@
 import {
-  type Address, type Hex, type PublicClient, type TypedDataDefinition, bytesToHex, concat, encodeFunctionData, hashMessage,
-  hashTypedData, hexToBytes, size, zeroAddress,
+  type Address, type Hex, type TypedDataDefinition, bytesToHex, concat, encodeFunctionData, hashMessage, hashTypedData,
+  hexToBytes, size, zeroAddress,
 } from "viem"
 import {
   type SmartAccount, type SmartAccountImplementation, entryPoint09Abi, entryPoint09Address, getUserOperationHash, toSmartAccount,
 } from "viem/account-abstraction"
+import { readContract } from "viem/actions"
 import { simpleSphincsAccountAbi, simpleSphincsAccountFactoryAbi } from "./abi.ts"
 import { SIGNATURE_BYTES, signer } from "./leansphincs.ts"
 
@@ -64,7 +65,8 @@ export function replaySafeHash(account: Address, chainId: number, hash: Hex): He
 }
 
 export interface ToSimpleSphincsAccountParameters {
-  client: PublicClient
+  /** A viem `Client` with a `chain`, as viem's own smart accounts take. */
+  client: SimpleSphincsAccountImplementation["client"]
   owner: LeanSphincsOwner
   /** The deployed SimpleSphincsAccountFactory. */
   factory: Address
@@ -95,17 +97,24 @@ export type SimpleSphincsAccount = SmartAccount<SimpleSphincsAccountImplementati
  */
 export async function toSimpleSphincsAccount(p: ToSimpleSphincsAccountParameters): Promise<SimpleSphincsAccount> {
   const { client, owner } = p
+  const { chain } = client
+  if (!chain) throw new Error("toSimpleSphincsAccount needs a client with a `chain`")
   const entryPoint = { abi: entryPoint09Abi, address: p.entryPoint?.address ?? entryPoint09Address, version: "0.9" } as const
   const factory = { abi: simpleSphincsAccountFactoryAbi, address: p.factory } as const
   const creation = [owner.publicKey, p.recoveryKey ?? zeroAddress, p.salt ?? 0n] as const
   let address = p.address
 
   async function getAddress() {
-    address ??= await client.readContract({ ...factory, functionName: "getAddress", args: creation })
+    address ??= await readContract(client, { ...factory, functionName: "getAddress", args: creation })
     return address
   }
-  const signWithType = async (hash: Hex) => concat([SIG_TYPE_SPHINCS, await owner.sign({ hash })])
-  const signReplaySafe = async (hash: Hex) => signWithType(replaySafeHash(await getAddress(), client.chain!.id, hash))
+  async function signWithType(hash: Hex) {
+    const signature = await owner.sign({ hash })
+    const length = size(signature)
+    if (length !== SIGNATURE_BYTES) throw new Error(`the owner's signature must be ${SIGNATURE_BYTES} bytes, not ${length}`)
+    return concat([SIG_TYPE_SPHINCS, signature])
+  }
+  const signReplaySafe = async (hash: Hex) => signWithType(replaySafeHash(await getAddress(), chain.id, hash))
 
   return toSmartAccount({
     client,
@@ -144,7 +153,7 @@ export async function toSimpleSphincsAccount(p: ToSimpleSphincsAccountParameters
     },
 
     async signUserOperation(parameters) {
-      const { chainId = client.chain!.id, ...userOperation } = parameters
+      const { chainId = chain.id, ...userOperation } = parameters
       return signWithType(getUserOperationHash({
         chainId, entryPointAddress: entryPoint.address, entryPointVersion: entryPoint.version,
         userOperation: { ...userOperation, sender: await getAddress() },
