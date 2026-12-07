@@ -441,7 +441,7 @@ src/SimpleBunkerModeAccount.sol        bunker mode (+ Factory)
 src/SimpleSphincsAccount.sol           leanSPHINCS account per the plan (+ Factory)
 src/EcdsaProofVerifier.sol             secp256k1 PROOF-frame contract verifier
 src/Sweeper7702.sol                    EIP-7702 batch-and-sweep delegation target
-js/                                    TypeScript (viem) wallet library for the sweeper and rotating EOAs
+js/                                    TypeScript (viem) wallet library, with a leanSPHINCS signer
 src/frame/FrameOps.yul, FrameOps.sol   EIP-8141 instruction helper (real opcodes) and its Solidity side
 signers/leansphincs-ethlib/            Python reference signer, EthLib vectors, fixture generator
 test/                                  Forge tests (78); test/frame/ holds the 8141 emulator
