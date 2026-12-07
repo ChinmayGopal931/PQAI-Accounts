@@ -1,10 +1,12 @@
 import { after, before, describe, it } from "node:test"
 import assert from "node:assert/strict"
 import {
-  type Address, type Hex, createPublicClient, encodeFunctionData, erc20Abi, hashMessage, hashTypedData, hexToBytes, keccak256, pad,
-  parseEther, parseEventLogs, parseGwei, size, slice, toHex, zeroAddress,
+  type Address, type Hex, createPublicClient, createTestClient, custom, encodeFunctionData, erc20Abi, hashMessage, hashTypedData,
+  hexToBytes, keccak256, pad, parseEther, parseEventLogs, parseGwei, size, slice, toHex, walletActions, zeroAddress,
 } from "viem"
-import { type UserOperation, entryPoint09Abi, toPackedUserOperation } from "viem/account-abstraction"
+import {
+  type RpcUserOperation, type UserOperation, createBundlerClient, entryPoint09Abi, formatUserOperation, toPackedUserOperation,
+} from "viem/account-abstraction"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import {
   DEPLOY_VERIFICATION_GAS_FLOOR, type LeanSphincsOwner, type SimpleSphincsAccount, VERIFICATION_GAS_FLOOR, leanSphincs, leanSphincsOwner, replaySafeHash,
@@ -28,6 +30,8 @@ let account: SimpleSphincsAccount
 let next: SimpleSphincsAccount
 /** The operation that deploys the account. */
 let first: Op
+/** An operation the next key signs before the rotation, on a nonce key of its own so it stays current. */
+let early: Op
 /** Signatures of `message` by the two keys. */
 let ownerSignature: Hex, nextSignature: Hex
 
@@ -59,9 +63,9 @@ after(() => env.stop())
  * An unsigned UserOperation for `calls`. There is no bundler: the call and pre-verification gas are
  * fixed, and the verification gas is what the account asks for.
  */
-async function prepare(from: SimpleSphincsAccount, calls: { to: Address; value?: bigint; data?: Hex }[]): Promise<Op> {
+async function prepare(from: SimpleSphincsAccount, calls: { to: Address; value?: bigint; data?: Hex }[], key = 0n): Promise<Op> {
   const op = {
-    sender: from.address, nonce: await from.getNonce({ key: 0n }), ...(await from.getFactoryArgs()),
+    sender: from.address, nonce: await from.getNonce({ key }), ...(await from.getFactoryArgs()),
     callData: await from.encodeCalls(calls), callGasLimit: 100_000n, preVerificationGas: 100_000n,
     maxFeePerGas: parseGwei("2"), maxPriorityFeePerGas: parseGwei("1"), signature: await from.getStubSignature(),
   }
@@ -76,22 +80,60 @@ const floor = (op: Op) => (op.factory ? DEPLOY_VERIFICATION_GAS_FLOOR : VERIFICA
 
 const handleOps = (op: Op) => ({
   address: entryPoint, abi: entryPoint09Abi, functionName: "handleOps",
-  args: [[toPackedUserOperation(op)], env.funder.account.address], gas: 2_000_000n,
+  args: [[toPackedUserOperation(op)], env.funder.account.address], gas: 5_000_000n,
 } as const)
 
-/** Sends `op` alone in a bundle from the funded anvil account. Returns whether its calls succeeded. */
-async function send(op: Op): Promise<boolean> {
+/** Sends `op` alone in a bundle from the funded anvil account. Returns its UserOperationEvent. */
+async function bundle(op: Op) {
   const hash = await env.funder.writeContract(handleOps(op))
   const receipt = await env.publicClient.waitForTransactionReceipt({ hash })
   const [event] = parseEventLogs({ abi: entryPoint09Abi, eventName: "UserOperationEvent", logs: receipt.logs })
-  return event!.args.success
+  return event!.args
+}
+
+/** Sends `op` as `bundle` does. Returns whether its calls succeeded. */
+const send = async (op: Op) => (await bundle(op)).success
+
+/** The UserOperations the bundler below sent, by hash, and whether their calls succeeded. */
+const bundled = new Map<Hex, { op: Op; success: boolean }>()
+
+/**
+ * A bundler for viem's bundler client: it estimates as one does with the stub signature, too low for the
+ * signed operation, and sends each UserOperation the EntryPoint accepts with `bundle`.
+ */
+const bundlerTransport = custom({
+  async request({ method, params }: { method: string; params: [RpcUserOperation<"0.9">] }) {
+    if (method === "eth_estimateUserOperationGas") {
+      return { preVerificationGas: toHex(100_000n), verificationGasLimit: toHex(100_000n), callGasLimit: toHex(100_000n) }
+    }
+    if (method === "eth_sendUserOperation") {
+      const op = formatUserOperation(params[0]) as Op
+      const reason = await refusal(op)
+      if (reason) throw new Error(reason)
+      const { userOpHash, success } = await bundle(op)
+      bundled.set(userOpHash, { op, success })
+      return userOpHash
+    }
+    throw new Error(`the test bundler has no ${method}`)
+  },
+})
+
+/** Empties the account's EntryPoint deposit. Only the account can, so anvil sends the transaction as the account. */
+async function withdrawDeposit() {
+  const client = createTestClient({ chain: env.chain, transport: env.transport, mode: "anvil" }).extend(walletActions)
+  await client.impersonateAccount({ address: account.address })
+  const hash = await client.writeContract({
+    account: account.address, address: account.address, abi: account.abi, functionName: "withdrawDepositTo",
+    args: [account.address, await read("getDeposit")],
+  })
+  await env.publicClient.waitForTransactionReceipt({ hash })
 }
 
 /** The EntryPoint's reason for refusing `op` in validation, or undefined if it accepts it. */
 const refusal = (op: Op) => env.publicClient.simulateContract({ account: env.funder.account, ...handleOps(op) })
   .then(() => undefined, (e: Error) => /AA\d\d[^,)\n]*/.exec(e.message)?.[0] ?? e.message)
 
-const read = (functionName: "owner" | "recoveryKey") =>
+const read = <name extends "owner" | "recoveryKey" | "getDeposit">(functionName: name) =>
   env.publicClient.readContract({ address: account.address, abi: simpleSphincsAccountAbi, functionName })
 const balance = (who: Address) => env.publicClient.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [who] })
 const isValidSignature = (hash: Hex, signature: Hex) => env.publicClient.readContract({
@@ -175,8 +217,8 @@ describe("toSimpleSphincsAccount", () => {
   })
 
   it("fails validation for a UserOperation signed by another key", async () => {
-    const op = await signed(next, await prepare(next, [{ to: payee, value: 1n }]))
-    assert.equal(await refusal(op), "AA24 signature error")
+    early = await signed(next, await prepare(next, [{ to: payee, value: 1n }], 1n))
+    assert.equal(await refusal(early), "AA24 signature error")
   })
 
   it("needs the verification gas floor: an estimate made with the stub signature is too low", async () => {
@@ -202,6 +244,26 @@ describe("toSimpleSphincsAccount", () => {
     assert.equal(await refusal(await signed(account, { ...unsigned, verificationGasLimit: padded })), "AA26 over verificationGasLimit")
   })
 
+  it("sends through viem's bundler client at the floors: a new nonce key, no deposit, 48 KB of callData", async () => {
+    const bundler = createBundlerClient({ account, client: env.publicClient, transport: bundlerTransport })
+    for (const data of [undefined, `0x${"ab".repeat(48 * 1024)}`] as const) {
+      await withdrawDeposit()
+      assert.equal(await read("getDeposit"), 0n)
+      const { op, success } = bundled.get(await bundler.sendUserOperation({ calls: [{ to: payee, value: 1n, data }] }))!
+      assert.equal(success, true)
+      // viem's nonce key, the time in milliseconds, at its first nonce
+      assert.ok(op.nonce >> 64n > 0n)
+      assert.equal(BigInt.asUintN(64, op.nonce), 0n)
+      // the account's limit, not the bundler's
+      assert.equal(op.verificationGasLimit, floor(op))
+    }
+    // a caller's higher limit is kept, and the account's own stays under ERC-7562's MAX_VERIFICATION_GAS
+    const higher = await bundler.prepareUserOperation({ calls: [{ to: payee, value: 1n }], verificationGasLimit: 400_000n })
+    assert.equal(higher.verificationGasLimit, 400_000n)
+    const large = await prepare(account, [{ to: payee, data: `0x${"ab".repeat(128 * 1024)}` }])
+    assert.equal(large.verificationGasLimit, 499_999n)
+  })
+
   it("rotates the owner key: the new owner signs for the same address", async () => {
     const data = encodeFunctionData({ abi: account.abi, functionName: "rotateOwnerKey", args: [nextOwner.publicKey] })
     assert.equal(await send(await signed(account, await prepare(account, [{ to: account.address, data }]))), true)
@@ -209,5 +271,8 @@ describe("toSimpleSphincsAccount", () => {
     // the signatures made before the rotation swap roles
     assert.equal(await isValidSignature(hashMessage(message), nextSignature), "0x1626ba7e")
     assert.equal(await isValidSignature(hashMessage(message), ownerSignature), "0xffffffff")
+    // and so do UserOperations: the one the new owner signed then succeeds, and the old key's are refused
+    assert.equal(await send(early), true)
+    assert.equal(await refusal(await signed(account, await prepare(account, [{ to: payee, value: 1n }]))), "AA24 signature error")
   })
 })
